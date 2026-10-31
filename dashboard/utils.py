@@ -180,20 +180,31 @@ CLASS_NAMES = {0: "person"}
 MODEL_IMG_SIZE = 640
 
 
+MODEL_ERROR = ""   # reason the model is not loaded (shown in the app's demo-mode notice)
+
+
 @st.cache_resource
 def load_yolo_model(weights_path: str = WEIGHTS_PATH):
     """
     Load the YOLO occlusion-detection model.
-    Returns None (placeholder mode) if weights file isn't found yet.
+    Returns None (demo mode) if the weights or a library are missing, and
+    records the reason in MODEL_ERROR so the app can show it.
     """
+    global MODEL_ERROR
+    import os
+    if not os.path.exists(weights_path):
+        MODEL_ERROR = f"weights file not found: {weights_path}"
+        return None
     try:
         from ultralytics import YOLO
-        import os
-        if os.path.exists(weights_path):
-            return YOLO(weights_path)
+        return YOLO(weights_path)
+    except Exception as e:   # ImportError (e.g. libGL), torch/ultralytics errors, bad file
+        MODEL_ERROR = f"{type(e).__name__}: {e}"
         return None
-    except ImportError:
-        return None
+
+
+def get_model_error():
+    return MODEL_ERROR
 
 
 def victim_cues(bbox, occlusion_pct):
