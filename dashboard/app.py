@@ -17,6 +17,7 @@ import sys
 
 import folium
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image
 from streamlit_folium import st_folium
 
@@ -26,12 +27,12 @@ sys.path.append(DASHBOARD_DIR)   # ui.py, utils.py
 sys.path.append(REPO_ROOT)       # module2_triage/...
 
 from ui import (  # noqa: E402
-    URGENCY_STYLE, empty_card, flowchart_html, gauge_html, icon, inject_css,
+    URGENCY_STYLE, detections_table_html, rescue_order_html, speech_html, victim_color, scored_table_html, empty_card, flowchart_html, gauge_html, icon, inject_css,
     metric_card, route_table_html, stage_head_html, topbar, tracker_html,
     victims_table_html,
 )
 from utils import (  # noqa: E402
-    compute_priority_score, load_yolo_model, run_audio_distress_detection,
+    compute_priority_score, rescue_order_score, load_yolo_model, run_audio_distress_detection,
     run_occlusion_detection,
 )
 from module2_triage.route_optimization.osrm_routing import get_road_route  # noqa: E402
@@ -113,6 +114,9 @@ with st.container(key="pipeline"):
                 img_bytes = f.getvalue()
                 image = Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
+            conf_min = st.slider("Minimum confidence (lower finds more people)", 0.10, 0.60, 0.25, 0.05, key="conf_min")
+            hi_detail = st.checkbox("High detail (slower, finds smaller people)", key="hi_detail")
+
             amode = st.radio("Audio (optional)", ["None", "Upload clip", "Microphone"], horizontal=True, key="audio_mode")
             if amode == "Upload clip":
                 af = st.file_uploader("Audio clip", type=["wav", "mp3", "m4a", "ogg"], label_visibility="collapsed")
@@ -124,13 +128,19 @@ with st.container(key="pipeline"):
                     audio_bytes = rec.getvalue()
 
         # run each model once per new input (not on every widget click)
+        imgsz = 960 if hi_detail else 640
+        visible = []
         if image is not None:
-            sig = hashlib.md5(img_bytes).hexdigest()
+            sig = f"{hashlib.md5(img_bytes).hexdigest()}-{imgsz}"
             if S.get("det_sig") != sig:
-                S["det"] = run_occlusion_detection(image, model)
+                S["det_all"] = run_occlusion_detection(image, model, conf=0.10, imgsz=imgsz)
                 S["det_sig"] = sig
+            # the slider only filters; it never re-runs the model
+            kept = [d for d in S["det_all"]["detections"] if d["confidence"] >= conf_min]
+            kept.sort(key=lambda d: d["victim_score"], reverse=True)           # most victim-like first
+            visible = [dict(d, id=i) for i, d in enumerate(kept, start=1)]
         else:
-            S["det"], S["det_sig"] = None, None
+            S["det_all"], S["det_sig"] = None, None
 
         if audio_bytes is not None:
             asig = hashlib.md5(audio_bytes).hexdigest()
@@ -140,42 +150,57 @@ with st.container(key="pipeline"):
         else:
             S["aud"], S["aud_sig"] = None, None
 
-        det, aud = S.get("det"), S.get("aud")
-        has_det = bool(det) and not det.get("no_detection")
+        aud = S.get("aud")
+        has_det = len(visible) > 0
+        selected_ids = []
 
         with right:
+            img_ph = st.empty()          # filled last, so boxes can show who is selected
             if image is None:
-                md(f'<div class="vempty">{icon("image_search")}<div>Add an image to run detection</div></div>')
+                img_ph.markdown(
+                    f'<div class="vempty">{icon("image_search")}<div>Add an image to run detection</div></div>',
+                    unsafe_allow_html=True,
+                )
+            elif not has_det:
+                md('<div class="tiny" style="margin-top:8px">No people found. Lower the minimum confidence or turn on High detail.</div>')
             else:
-                overlay = ""
-                if has_det and det.get("bbox"):
-                    x1, y1, x2, y2 = det["bbox"]
-                    W, H = image.size
+                likely = [d["id"] for d in visible if d["victim_score"] >= 45]
+                md(
+                    '<div class="mrow">'
+                    + metric_card("People found", len(visible), "numbered on the photo", "#0284C7")
+                    + metric_card("Likely victims", len(likely), "hidden or lying down", "#DC2626")
+                    + metric_card("Upright / visible", len(visible) - len(likely), "probably not victims", "#16A34A")
+                    + "</div>"
+                )
+                selected_ids = st.multiselect(
+                    "Who needs rescue? Likely victims are pre-ticked. Confirm or change",
+                    options=[d["id"] for d in visible],
+                    default=likely,
+                    format_func=lambda i: f"#{i}",
+                    key=f"sel_{S['det_sig']}_{conf_min}",
+                )
+                with st.expander("All detections"):
+                    md(detections_table_html(visible, selected_ids))
+                if S["det_all"].get("is_placeholder"):
+                    md('<div class="tiny">Simulated result: model weights not loaded.</div>')
+
+            if image is not None:
+                W, H = image.size
+                boxes = ""
+                for d in visible:
+                    x1, y1, x2, y2 = d["bbox"]
                     l, t = max(0, x1 / W * 100), max(0, y1 / H * 100)
                     w, h = min(100 - l, (x2 - x1) / W * 100), min(100 - t, (y2 - y1) / H * 100)
-                    overlay = (
-                        f'<div class="vbox" style="left:{l:.1f}%;top:{t:.1f}%;width:{w:.1f}%;height:{h:.1f}%">'
-                        f'<span class="vtag">PERSON</span></div>'
+                    sel = " sel" if d["id"] in selected_ids else ""
+                    boxes += (
+                        f'<div class="vbox{sel}" style="--c:{victim_color(d["victim_score"])};'
+                        f'left:{l:.1f}%;top:{t:.1f}%;width:{w:.1f}%;height:{h:.1f}%">'
+                        f'<span class="vtag">#{d["id"]} · {d["victim_label"]}</span></div>'
                     )
-                stats = ""
-                if has_det:
-                    stats = (
-                        f'<div class="vstats"><span>CONFIDENCE: {det["confidence"] * 100:.0f}%</span>'
-                        f'<span class="amber">OCCLUSION: {det["occlusion_pct"]:.0f}%</span></div>'
-                    )
-                md(f'<div class="viewport"><img src="{image_to_data_uri(image)}" alt="scene">{overlay}{stats}</div>')
-
-                if not has_det:
-                    md('<div class="tiny" style="margin-top:8px">No person detected in this image.</div>')
-                else:
-                    md(
-                        '<div class="mrow" style="margin-top:14px">'
-                        + metric_card("Detection confidence", f"{det['confidence'] * 100:.1f}%", "person, YOLO", "#0284C7")
-                        + metric_card("Occlusion (est.)", f"{det['occlusion_pct']:.1f}%", "hidden share of the person", "#F59E0B")
-                        + "</div>"
-                    )
-                    if det.get("is_placeholder"):
-                        md('<div class="tiny" style="margin-top:6px">Simulated result: model weights not loaded.</div>')
+                img_ph.markdown(
+                    f'<div class="viewport"><img src="{image_to_data_uri(image)}" alt="scene">{boxes}</div>',
+                    unsafe_allow_html=True,
+                )
 
             if aud:
                 md(
@@ -189,8 +214,11 @@ with st.container(key="pipeline"):
     result = None
     with st.container(key="stage3"):
         head3 = st.empty()
+        chosen = [d for d in visible if d["id"] in selected_ids]
         if not has_det:
             md(empty_card("hourglass_top", "Waiting for a detection"))
+        elif not chosen:
+            md(empty_card("touch_app", "Tick at least one person above"))
         else:
             cl, cr = st.columns([5, 7], gap="large")
             n = len(S["victims_log"])
@@ -202,36 +230,56 @@ with st.container(key="pipeline"):
                     0.05,
                     key=f"distress_{S.get('aud_sig') or 'none'}",
                 )
-                c1, c2 = st.columns(2)
-                time_buried = c1.number_input("Time buried (minutes)", min_value=0, value=30, step=5)
-                accessibility = c2.selectbox("Accessibility", ["easy", "moderate", "difficult"], index=1)
+                md('<div class="tiny">Set time buried and how easy each person is to reach.</div>')
+                edited = st.data_editor(
+                    [{"Person": f"#{d['id']}", "Time buried (min)": 30, "Access": "moderate"} for d in chosen],
+                    key=f"edit_{S['det_sig']}_{'-'.join(str(d['id']) for d in chosen)}",
+                    hide_index=True, use_container_width=True, disabled=["Person"],
+                    column_config={
+                        "Time buried (min)": st.column_config.NumberColumn(min_value=0, step=5),
+                        "Access": st.column_config.SelectboxColumn(options=["easy", "moderate", "difficult"]),
+                    },
+                )
+                extra = {d["id"]: (int(r["Time buried (min)"]), r["Access"])
+                         for d, r in zip(chosen, (edited if isinstance(edited, list) else edited.to_dict("records")))}
                 c3, c4 = st.columns(2)
-                v_lat = c3.number_input("Latitude", value=DEFAULT_START[0] + n * 0.004, format="%.5f", key=f"lat_{n}")
-                v_lon = c4.number_input("Longitude", value=DEFAULT_START[1] + n * 0.004, format="%.5f", key=f"lon_{n}")
-                add = st.button("Add to rescue log", key="btn_add")
+                v_lat = c3.number_input("Scene latitude", value=DEFAULT_START[0] + n * 0.004, format="%.5f", key=f"lat_{n}")
+                v_lon = c4.number_input("Scene longitude", value=DEFAULT_START[1] + n * 0.004, format="%.5f", key=f"lon_{n}")
+                add = st.button(f"Add {len(chosen)} to rescue log", key="btn_add")
 
-            result = compute_priority_score(
-                occlusion_confidence=det["confidence"],
-                occlusion_pct=det["occlusion_pct"],
-                audio_distress=audio_score,
-            )
+            scored = [
+                (d, compute_priority_score(
+                    occlusion_confidence=d["confidence"],
+                    occlusion_pct=d["occlusion_pct"],
+                    audio_distress=audio_score,
+                ))
+                for d in chosen
+            ]
+            for d, res in scored:
+                t, ac = extra[d["id"]]
+                res["order_score"] = rescue_order_score(res["priority_score"], t, ac)
+            scored.sort(key=lambda r: r[1]["order_score"], reverse=True)
+            top_d, result = scored[0]
             S["last_score"] = result["priority_score"]
             with cl:
                 md(gauge_html(result["priority_score"], result["urgency"]))
+                md(f'<div class="tiny" style="text-align:center;margin-bottom:10px">Rescue first: person #{top_d["id"]}</div>')
+                md(scored_table_html(scored))
 
             if add:
-                vid = f"V{n + 1}"
-                S["victims_log"].append({
-                    "victim_id": vid,
-                    "final_confidence": round(result["priority_score"] / 100, 2),
-                    "time_buried_minutes": int(time_buried),
-                    "accessibility": accessibility,
-                    "urgency": result["urgency"],
-                    "lat": v_lat,
-                    "lon": v_lon,
-                })
+                for i, (d, res) in enumerate(scored):
+                    S["victims_log"].append({
+                        "victim_id": f"V{n + i + 1}",
+                        "final_confidence": round(res["priority_score"] / 100, 2),
+                        "order_score": res["order_score"],
+                        "time_buried_minutes": extra[d["id"]][0],
+                        "accessibility": extra[d["id"]][1],
+                        "urgency": res["urgency"],
+                        "lat": v_lat + i * 0.0001,     # same scene, tiny offset so pins do not overlap
+                        "lon": v_lon + i * 0.0001,
+                    })
                 with cr:
-                    st.success(f"{vid} added to the log.")
+                    st.success(f"{len(scored)} people added to the log.")
 
     # ------------------------------------------------------------------ 4
     log = S["victims_log"]
@@ -240,9 +288,15 @@ with st.container(key="pipeline"):
         if not log:
             md(empty_card("playlist_add", "No victims in the log yet"))
         else:
-            ranked = sorted(log, key=lambda v: v["final_confidence"], reverse=True)
+            ranked = sorted(log, key=lambda v: v.get("order_score", v["final_confidence"] * 100), reverse=True)
             for i, v in enumerate(ranked, start=1):
                 v["rule_based_rank"] = i
+
+            with st.container(key="rescue_order"):
+                md(f'<div class="caps" style="margin:10px 0 4px">{icon("campaign", 18)} Rescue order: save {len(ranked)} '
+                   f'{"person" if len(ranked) == 1 else "people"} in this sequence</div>')
+                md(rescue_order_html(ranked))
+                components.html(speech_html(ranked), height=70)
 
             tl, tr = st.columns([7, 5], gap="large")
             with tl:
