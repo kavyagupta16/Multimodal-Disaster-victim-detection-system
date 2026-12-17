@@ -32,7 +32,7 @@ from ui import (  # noqa: E402
     victims_table_html,
 )
 from utils import (  # noqa: E402
-    compute_priority_score, rescue_order_score, load_yolo_model, run_audio_distress_detection,
+    compute_priority_score, rescue_order_score, ACCESS_BONUS, load_yolo_model, get_model_error, run_audio_distress_detection,
     run_occlusion_detection,
 )
 from module2_triage.route_optimization.osrm_routing import get_road_route  # noqa: E402
@@ -54,6 +54,8 @@ S.setdefault("victims_log", [])
 model = load_yolo_model(WEIGHTS)
 inject_css()
 topbar(model is not None)
+if model is None and get_model_error():
+    st.warning(f"Demo mode: model not loaded ({get_model_error()})")
 tracker_ph = st.empty()
 
 
@@ -298,15 +300,34 @@ with st.container(key="pipeline"):
                 md(rescue_order_html(ranked))
                 components.html(speech_html(ranked), height=70)
 
+                with st.expander("How these scores are calculated"):
+                    st.caption(
+                        "Rescue-order score = priority score + access bonus + time bonus. "
+                        "Access: easy +6, moderate 0, difficult -6. "
+                        "Time buried: +1 per 30 minutes, capped at +6. "
+                        "Time buried and access are entered by the responder; "
+                        "the priority score comes from how hidden the person is, audio distress and detection confidence."
+                    )
+                    st.dataframe(
+                        [{
+                            "Rank": i,
+                            "Victim": v["victim_id"],
+                            "Priority score": round(v["final_confidence"] * 100, 1),
+                            "Time buried (min)": v["time_buried_minutes"],
+                            "Time bonus": round(min(6, v["time_buried_minutes"] / 30), 1),
+                            "Access": v["accessibility"],
+                            "Access bonus": ACCESS_BONUS.get(v["accessibility"], 0),
+                            "Rescue-order score": v.get("order_score"),
+                        } for i, v in enumerate(ranked, start=1)],
+                        hide_index=True, use_container_width=True,
+                    )
+
             tl, tr = st.columns([7, 5], gap="large")
             with tl:
                 md(victims_table_html(ranked))
                 key = groq_key()
                 if not key:
-                    entered = st.text_input("Free Groq API key (console.groq.com/keys)", type="password")
-                    if entered:
-                        S["groq_api_key"] = entered
-                        key = entered
+                    st.caption("SITREP needs the GROQ_API_KEY secret or environment variable to be set.")
                 b1, b2 = st.columns(2)
                 gen = b1.button("Generate SITREP", key="btn_sitrep", disabled=not key)
                 clear = b2.button("Clear log", key="btn_clear")
