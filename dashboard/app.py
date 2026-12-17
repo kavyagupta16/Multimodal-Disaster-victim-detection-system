@@ -32,7 +32,7 @@ from ui import (  # noqa: E402
     victims_table_html,
 )
 from utils import (  # noqa: E402
-    compute_priority_score, rescue_order_score, ACCESS_BONUS, load_yolo_model, get_model_error, run_audio_distress_detection,
+    compute_priority_score, load_yolo_model, get_model_error, run_audio_distress_detection,
     run_occlusion_detection,
 )
 from module2_triage.route_optimization.osrm_routing import get_road_route  # noqa: E402
@@ -232,18 +232,6 @@ with st.container(key="pipeline"):
                     0.05,
                     key=f"distress_{S.get('aud_sig') or 'none'}",
                 )
-                md('<div class="tiny">Set time buried and how easy each person is to reach.</div>')
-                edited = st.data_editor(
-                    [{"Person": f"#{d['id']}", "Time buried (min)": 30, "Access": "moderate"} for d in chosen],
-                    key=f"edit_{S['det_sig']}_{'-'.join(str(d['id']) for d in chosen)}",
-                    hide_index=True, use_container_width=True, disabled=["Person"],
-                    column_config={
-                        "Time buried (min)": st.column_config.NumberColumn(min_value=0, step=5),
-                        "Access": st.column_config.SelectboxColumn(options=["easy", "moderate", "difficult"]),
-                    },
-                )
-                extra = {d["id"]: (int(r["Time buried (min)"]), r["Access"])
-                         for d, r in zip(chosen, (edited if isinstance(edited, list) else edited.to_dict("records")))}
                 c3, c4 = st.columns(2)
                 v_lat = c3.number_input("Scene latitude", value=DEFAULT_START[0] + n * 0.004, format="%.5f", key=f"lat_{n}")
                 v_lon = c4.number_input("Scene longitude", value=DEFAULT_START[1] + n * 0.004, format="%.5f", key=f"lon_{n}")
@@ -258,8 +246,7 @@ with st.container(key="pipeline"):
                 for d in chosen
             ]
             for d, res in scored:
-                t, ac = extra[d["id"]]
-                res["order_score"] = rescue_order_score(res["priority_score"], t, ac)
+                res["order_score"] = res["priority_score"]
             scored.sort(key=lambda r: r[1]["order_score"], reverse=True)
             top_d, result = scored[0]
             S["last_score"] = result["priority_score"]
@@ -274,8 +261,6 @@ with st.container(key="pipeline"):
                         "victim_id": f"V{n + i + 1}",
                         "final_confidence": round(res["priority_score"] / 100, 2),
                         "order_score": res["order_score"],
-                        "time_buried_minutes": extra[d["id"]][0],
-                        "accessibility": extra[d["id"]][1],
                         "urgency": res["urgency"],
                         "lat": v_lat + i * 0.0001,     # same scene, tiny offset so pins do not overlap
                         "lon": v_lon + i * 0.0001,
@@ -300,28 +285,21 @@ with st.container(key="pipeline"):
                 md(rescue_order_html(ranked))
                 components.html(speech_html(ranked), height=70)
 
-                with st.expander("How these scores are calculated"):
+                with st.expander("How the rescue order is calculated"):
                     st.caption(
-                        "Rescue-order score = priority score + access bonus + time bonus. "
-                        "Access: easy +6, moderate 0, difficult -6. "
-                        "Time buried: +1 per 30 minutes, capped at +6. "
-                        "Time buried and access are entered by the responder; "
-                        "the priority score comes from how hidden the person is, audio distress and detection confidence."
+                        "Priority score (0 to 100) = 40% how hidden the person is + 35% audio distress "
+                        "+ 25% detection confidence. People are ranked from the highest score to the lowest. "
+                        "Critical is 75 or more, high is 55, medium is 35."
                     )
                     st.dataframe(
                         [{
                             "Rank": i,
                             "Victim": v["victim_id"],
                             "Priority score": round(v["final_confidence"] * 100, 1),
-                            "Time buried (min)": v["time_buried_minutes"],
-                            "Time bonus": round(min(6, v["time_buried_minutes"] / 30), 1),
-                            "Access": v["accessibility"],
-                            "Access bonus": ACCESS_BONUS.get(v["accessibility"], 0),
-                            "Rescue-order score": v.get("order_score"),
+                            "Urgency": str(v["urgency"]).upper(),
                         } for i, v in enumerate(ranked, start=1)],
                         hide_index=True, use_container_width=True,
                     )
-
             tl, tr = st.columns([7, 5], gap="large")
             with tl:
                 md(victims_table_html(ranked))

@@ -400,12 +400,9 @@ def victims_table_html(rows) -> str:
         body.append(f"""
         <tr><td><span class="mono" style="font-weight:600;color:{NAVY}">{html.escape(v['victim_id'])}</span></td>
         <td>{urgency_chip(v['urgency'])}</td>
-        <td class="mono">{v['time_buried_minutes']} min</td>
-        <td>{html.escape(str(v['accessibility']).capitalize())}</td>
         <td class="r"><span class="{cls}">RANK #{rank:02d}</span></td></tr>""")
     return _h(f"""
-    <div class="wrap-x"><table class="ttable"><thead><tr><th>Victim</th><th>Urgency</th><th>Time buried</th>
-    <th>Access</th><th class="r">Priority</th></tr></thead><tbody>{''.join(body)}</tbody></table></div>""")
+    <div class="wrap-x"><table class="ttable"><thead><tr><th>Victim</th><th>Urgency</th><th class="r">Priority</th></tr></thead><tbody>{''.join(body)}</tbody></table></div>""")
 
 
 def route_table_html(route) -> str:
@@ -447,7 +444,7 @@ def rescue_order_html(rows) -> str:
         <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #E5E9F0">
         <span class="rank first" style="background:{NAVY}">{i}</span>
         <div style="flex:1"><b>Person {html.escape(str(v['victim_id']))}</b>
-        <div class="tiny">{v['time_buried_minutes']} min buried · access {html.escape(v['accessibility'])}</div></div>
+        <div class="tiny">Priority score {v['order_score']:.0f}</div></div>
         <span class="mono" style="font-weight:600">{v['order_score']:.0f}</span>
         {urgency_chip(v['urgency'])}</div>""")
     return _h(f'<div>{"".join(items)}</div>')
@@ -494,10 +491,8 @@ def speech_texts(rows):
     for i, v in enumerate(rows):
         num = str(v["victim_id"]).lstrip("V")
         o = _ORD_EN[i] if i < len(_ORD_EN) else f"Number {i + 1}"
-        en.append(f"{o}: victim {num}, {v['urgency']} urgency, buried {v['time_buried_minutes']} minutes, "
-                  f"access {v['accessibility']}.")
-        hi.append(f"{i + 1} नंबर: पीड़ित {num}, {_URG_HI.get(v['urgency'], v['urgency'])} स्थिति, "
-                  f"{v['time_buried_minutes']} मिनट से दबे, पहुँच {_ACC_HI.get(v['accessibility'], '')}।")
+        en.append(f"{o}: victim {num}, {v['urgency']} urgency.")
+        hi.append(f"{i + 1} नंबर: पीड़ित {num}, {_URG_HI.get(v['urgency'], v['urgency'])} स्थिति।")
     return " ".join(en), " ".join(hi)
 
 
