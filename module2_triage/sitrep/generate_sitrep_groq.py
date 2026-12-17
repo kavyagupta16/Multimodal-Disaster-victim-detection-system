@@ -32,21 +32,41 @@ def _format_victims(ranked_victims, rank_key):
         lines.append(
             f"- {v['victim_id']}: rank={v[rank_key]}, "
             f"final_confidence={v['final_confidence']}, "
-            f"time_buried={v['time_buried_minutes']}min, "
-            f"accessibility={v['accessibility']}"
+            f"urgency={v.get('urgency', 'unknown')}"
         )
     return "\n".join(lines)
 
 
-def _pick_fallback_model(client):
-    """Choose any available chat model if the default name was retired."""
-    ids = [m.id for m in client.models.list().data]
-    skip = ("whisper", "guard", "tts", "playai", "embed", "distil")
-    chat = [i for i in ids if not any(s in i.lower() for s in skip)]
-    for i in chat:
-        if "llama" in i.lower() and "versatile" in i.lower():
-            return i
-    return chat[0] if chat else None
+PREFERRED = ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b",
+             "llama-3.1-8b-instant", "qwen/qwen3-32b")
+NOT_CHAT = ("whisper", "guard", "tts", "playai", "orpheus", "canopy", "speech",
+            "embed", "distil", "safeguard", "transcribe", "vision-preview")
+CHAT_HINTS = ("llama", "gpt-oss", "qwen", "gemma", "mixtral", "kimi", "deepseek")
+
+
+def _candidate_models(client):
+    """Ordered list of text chat models to try: the default, then preferred, then any chat model."""
+    try:
+        ids = [m.id for m in client.models.list().data]
+    except Exception:
+        ids = []
+    chat = [i for i in ids
+            if not any(w in i.lower() for w in NOT_CHAT)
+            and any(h in i.lower() for h in CHAT_HINTS)]
+    order = [MODEL] + [p for p in PREFERRED if p in ids] + chat
+    seen, out = set(), []
+    for m in order:
+        if m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
+def _model_unusable(text):
+    """True when the error means 'this model cannot be used', so try the next one."""
+    return "model" in text and any(w in text for w in (
+        "not found", "decommissioned", "does not exist", "deprecated",
+        "terms", "model_terms_required", "not supported", "permission", "access"))
 
 
 def generate_sitrep(ranked_victims, rank_key="predicted_rank", api_key=None):
@@ -67,28 +87,22 @@ def generate_sitrep(ranked_victims, rank_key="predicted_rank", api_key=None):
         )},
     ]
 
-    model = MODEL
-    tried_fallback = False
-    for attempt in range(4):
-        try:
-            resp = client.chat.completions.create(
-                model=model, messages=messages, max_tokens=500
-            )
-            return resp.choices[0].message.content
-        except Exception as e:
-            text = str(e).lower()
-            gone = ("model" in text) and any(
-                w in text for w in ("not found", "decommissioned", "does not exist", "deprecated")
-            )
-            busy = any(w in text for w in ("503", "429", "rate limit", "overloaded", "unavailable"))
-            if gone and not tried_fallback:
-                tried_fallback = True
-                new_model = _pick_fallback_model(client)
-                if not new_model:
-                    raise
-                model = new_model
-                continue
-            if busy and attempt < 3:
-                time.sleep(2 * (attempt + 1))
-                continue
-            raise
+    last_error = None
+    for model in _candidate_models(client)[:6]:
+        for attempt in range(3):
+            try:
+                resp = client.chat.completions.create(
+                    model=model, messages=messages, max_tokens=500
+                )
+                return resp.choices[0].message.content
+            except Exception as e:
+                last_error = e
+                text = str(e).lower()
+                busy = any(w in text for w in ("503", "429", "rate limit", "overloaded", "unavailable"))
+                if busy and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                if _model_unusable(text) or busy:
+                    break          # next model
+                raise
+    raise last_error
